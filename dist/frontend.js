@@ -119,6 +119,7 @@ export function setup(ctx) {
     .ld-btn:hover { background: rgba(255, 255, 255, 0.15); }
     .ld-btn.danger { background: rgba(239, 68, 68, 0.22); border-color: #ef4444; color: #fecaca; }
     .ld-btn.active { background: #ef4444; border-color: #ef4444; color: #fff; font-weight: 700; }
+    .ld-btn.accent { background: rgba(96, 165, 250, 0.2); border-color: #60a5fa; color: #dbeafe; }
     .ld-btn.full { width: 100%; padding: 7px 10px; text-align: center; }
 
     .ld-tabs {
@@ -270,14 +271,90 @@ export function setup(ctx) {
   const escapeHtml = (str) =>
     String(str).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 
-  function describeElement(el) {
+  function describeElement(el, maxClasses = 2) {
     let label = el.tagName.toLowerCase();
     if (el.id) label += `#${el.id}`;
     if (typeof el.className === 'string' && el.className.trim()) {
-      const classes = el.className.trim().split(/\s+/).slice(0, 2).join('.');
+      const classes = el.className.trim().split(/\s+/).slice(0, maxClasses).join('.');
       if (classes) label += `.${classes}`;
     }
     return label;
+  }
+
+  // --- Copy Drawer & Topbar Classes ---
+  async function copyDrawerClasses(btn) {
+    const selectors = [
+      'header',
+      'nav',
+      'aside',
+      '[role="dialog"]',
+      '[class*="drawer"]',
+      '[class*="sidebar"]',
+      '[class*="topbar"]',
+      '[class*="nav"]',
+      '[class*="tab"]',
+      '[class*="panel"]',
+    ].join(',');
+
+    const seen = new Set();
+    const matches = [];
+
+    document.querySelectorAll(selectors).forEach((el) => {
+      if (el.id === ROOT_ID || el.closest?.(`#${ROOT_ID}`)) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 24) return;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return;
+
+      const sig = describeElement(el, 6);
+      if (seen.has(sig)) return;
+      seen.add(sig);
+
+      matches.push({
+        sig,
+        w: Math.round(rect.width),
+        h: Math.round(rect.height),
+        pos: cs.position,
+        pad: cs.padding,
+        rad: cs.borderRadius,
+        area: rect.width * rect.height,
+        el,
+      });
+    });
+
+    // Sort by area (largest UI shells first) and keep top 18
+    matches.sort((a, b) => b.area - a.area);
+    const top = matches.slice(0, 18);
+
+    const lines = ['=== Lumiverse Drawer & Topbar Classes ==='];
+    for (const m of top) {
+      lines.push(`• ${m.sig} | ${m.w}x${m.h} | pos:${m.pos} | pad:${m.pad} | rad:${m.rad}`);
+    }
+
+    // Also grab classes of visible buttons/tabs inside header/nav/drawer
+    const btnClasses = new Set();
+    document.querySelectorAll('header button, nav button, aside button, [class*="drawer"] button').forEach((b) => {
+      if (b.closest?.(`#${ROOT_ID}`)) return;
+      const r = b.getBoundingClientRect();
+      if (r.width > 10 && r.height > 10) {
+        btnClasses.add(`${describeElement(b, 5)} (${Math.round(r.width)}x${Math.round(r.height)})`);
+      }
+    });
+
+    if (btnClasses.size > 0) {
+      lines.push('\n--- Sample Buttons/Tabs ---');
+      Array.from(btnClasses).slice(0, 12).forEach((s) => lines.push(`• ${s}`));
+    }
+
+    const output = lines.join('\n');
+    try {
+      await navigator.clipboard.writeText(output);
+      btn.textContent = '✓ Copied Drawer Classes!';
+      setTimeout(() => (btn.textContent = '📋 Copy Drawer & Topbar Classes'), 1800);
+    } catch {
+      btn.textContent = 'Copy Failed (check clipboard perms)';
+      setTimeout(() => (btn.textContent = '📋 Copy Drawer & Topbar Classes'), 1800);
+    }
   }
 
   // --- 1-Click CSS Blur/Shadow Killer ---
@@ -322,8 +399,6 @@ export function setup(ctx) {
 
     let pool = getCandidates(document.body);
 
-    // Drill down past full-page wrappers (e.g., #root, #app, main layout shell)
-    // whenever a single container holds >65% of the entire DOM and has children.
     for (let depth = 0; depth < 6; depth++) {
       let expanded = false;
       const nextPool = [];
@@ -593,6 +668,8 @@ export function setup(ctx) {
           </div>
         </div>
 
+        <button class="ld-btn full accent" id="ld-drawer-btn">📋 Copy Drawer & Topbar Classes</button>
+
         <button class="ld-btn full ${state.nukeActive ? 'active' : 'danger'}" id="ld-nuke-btn">
           ${state.nukeActive ? '✓ CSS Blur/Shadow Nuke ACTIVE (Tap to Restore)' : '⚡ 1-Click CSS Blur & Shadow Killer'}
         </button>
@@ -604,6 +681,7 @@ export function setup(ctx) {
         ${scanHtml}
       `;
 
+      bodyEl.querySelector('#ld-drawer-btn')?.addEventListener('click', (e) => copyDrawerClasses(e.currentTarget));
       bodyEl.querySelector('#ld-nuke-btn')?.addEventListener('click', toggleCssNuke);
       bodyEl.querySelector('#ld-bloat-btn')?.addEventListener('click', findDomBloat);
       bodyEl.querySelector('#ld-scan-btn')?.addEventListener('click', runThemeDomScan);
