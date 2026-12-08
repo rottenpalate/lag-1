@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0",
+  "name": "Lag Doctor",
+  "identifier": "lag_doctor",
+  "author": "your-username",
+  "github": "https://github.com/your-username/lumiverse-lag-doctor",
+  "homepage": "https://github.com/your-username/lumiverse-lag-doctor",
+  "description": "Lightweight performance profiler: floating FPS/DOM pill, 1-click CSS blur/shadow killer, long-task freeze logger, and localStorage size breakdown.",
+  "permissions": [],
+  "entry_frontend": "dist/frontend.js",
+  "minimum_lumiverse_version": "0.1.0"
+}
