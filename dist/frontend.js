@@ -22,6 +22,7 @@ export function setup(ctx) {
     totalLongTasks: 0,
     worstTaskMs: 0,
     lastScan: null,
+    bloatReport: null,
     storageEstimate: null,
   };
 
@@ -167,6 +168,18 @@ export function setup(ctx) {
     .ld-bad { color: #f87171; }
     .ld-muted { color: #9ca3af; font-size: 11px; }
 
+    .ld-badge {
+      display: inline-block;
+      padding: 0 4px;
+      margin-left: 4px;
+      border-radius: 3px;
+      font-size: 9px;
+      font-weight: 700;
+      background: rgba(251, 191, 36, 0.2);
+      color: #fbbf24;
+      border: 1px solid rgba(251, 191, 36, 0.4);
+    }
+
     .ld-list {
       display: flex;
       flex-direction: column;
@@ -251,9 +264,21 @@ export function setup(ctx) {
   };
 
   const fmtDom = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
-
   const fpsClass = (fps) => (fps >= 50 ? 'ld-ok' : fps >= 30 ? 'ld-warn' : 'ld-bad');
   const domClass = (n) => (n < 1800 ? 'ld-ok' : n < 3500 ? 'ld-warn' : 'ld-bad');
+
+  const escapeHtml = (str) =>
+    String(str).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+
+  function describeElement(el) {
+    let label = el.tagName.toLowerCase();
+    if (el.id) label += `#${el.id}`;
+    if (typeof el.className === 'string' && el.className.trim()) {
+      const classes = el.className.trim().split(/\s+/).slice(0, 2).join('.');
+      if (classes) label += `.${classes}`;
+    }
+    return label;
+  }
 
   // --- 1-Click CSS Blur/Shadow Killer ---
   function toggleCssNuke() {
@@ -285,6 +310,66 @@ export function setup(ctx) {
     renderBody();
   }
 
+  // --- Find DOM Bloat (Top 5 Containers / Extensions) ---
+  function findDomBloat() {
+    const ignoredTags = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT']);
+    const totalDom = document.getElementsByTagName('*').length;
+
+    const getCandidates = (parent) =>
+      Array.from(parent.children).filter(
+        (el) => el.id !== ROOT_ID && !ignoredTags.has(el.tagName)
+      );
+
+    let pool = getCandidates(document.body);
+
+    // Drill down past full-page wrappers (e.g., #root, #app, main layout shell)
+    // whenever a single container holds >65% of the entire DOM and has children.
+    for (let depth = 0; depth < 6; depth++) {
+      let expanded = false;
+      const nextPool = [];
+
+      for (const el of pool) {
+        const count = el.getElementsByTagName('*').length + 1;
+        const kids = getCandidates(el);
+        if (kids.length > 0 && count / totalDom > 0.65) {
+          nextPool.push(...kids);
+          expanded = true;
+        } else {
+          nextPool.push(el);
+        }
+      }
+
+      pool = nextPool;
+      if (!expanded) break;
+    }
+
+    const ranked = pool
+      .map((el) => {
+        const count = el.getElementsByTagName('*').length + 1;
+        const cs = getComputedStyle(el);
+        const hidden =
+          cs.display === 'none' ||
+          cs.visibility === 'hidden' ||
+          parseFloat(cs.opacity) === 0;
+
+        return {
+          label: describeElement(el),
+          count,
+          pct: totalDom > 0 ? (count / totalDom) * 100 : 0,
+          hidden,
+        };
+      })
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+
+    state.bloatReport = {
+      totalDom,
+      top5: ranked,
+      at: new Date().toLocaleTimeString(),
+    };
+    renderBody();
+  }
+
   // --- On-Demand Heavy CSS & Asset Scan ---
   function runThemeDomScan() {
     const all = document.getElementsByTagName('*');
@@ -295,7 +380,6 @@ export function setup(ctx) {
     let iframes = 0;
     let canvases = 0;
 
-    // Cap computedStyle scan at 2500 elements to avoid freezing the browser during scan
     const limit = Math.min(all.length, 2500);
     for (let i = 0; i < limit; i++) {
       const el = all[i];
@@ -334,7 +418,7 @@ export function setup(ctx) {
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         const val = localStorage.getItem(key) || '';
-        const bytes = (key.length + val.length) * 2; // UTF-16
+        const bytes = (key.length + val.length) * 2;
         totalBytes += bytes;
         items.push({ key, bytes });
       }
@@ -452,6 +536,30 @@ export function setup(ctx) {
         ? fmtBytes(state.storageEstimate.usage)
         : 'Checking...';
 
+      const bloat = state.bloatReport;
+      const bloatHtml = bloat
+        ? `
+          <div class="ld-list">
+            <div class="ld-muted">Top 5 DOM Containers (at ${bloat.at}):</div>
+            ${bloat.top5
+              .map((item) => {
+                const barW = Math.max(3, Math.min(100, item.pct)).toFixed(1);
+                const hiddenTag = item.hidden ? `<span class="ld-badge">HIDDEN</span>` : '';
+                return `
+                  <div class="ld-row">
+                    <div class="ld-row-top">
+                      <span class="ld-key" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}${hiddenTag}</span>
+                      <strong>${item.count.toLocaleString()} (${item.pct.toFixed(0)}%)</strong>
+                    </div>
+                    <div class="ld-bar-bg"><div class="ld-bar-fill" style="width:${barW}%"></div></div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : '';
+
       const scan = state.lastScan;
       const scanHtml = scan
         ? `
@@ -463,7 +571,7 @@ export function setup(ctx) {
             <div class="ld-muted" style="margin-top:4px;">Scanned ${scan.scanned}/${scan.total} nodes at ${scan.at}</div>
           </div>
         `
-        : `<div class="ld-muted">Run a scan to count heavy CSS blurs, shadows, and embedded media.</div>`;
+        : '';
 
       bodyEl.innerHTML = `
         <div class="ld-grid">
@@ -489,11 +597,15 @@ export function setup(ctx) {
           ${state.nukeActive ? '✓ CSS Blur/Shadow Nuke ACTIVE (Tap to Restore)' : '⚡ 1-Click CSS Blur & Shadow Killer'}
         </button>
 
-        <button class="ld-btn full" id="ld-scan-btn">Scan Theme & Heavy DOM Elements</button>
+        <button class="ld-btn full" id="ld-bloat-btn">🔍 Find Bloat (Top 5 DOM Containers)</button>
+        ${bloatHtml}
+
+        <button class="ld-btn full" id="ld-scan-btn">Scan Theme & Heavy CSS Elements</button>
         ${scanHtml}
       `;
 
       bodyEl.querySelector('#ld-nuke-btn')?.addEventListener('click', toggleCssNuke);
+      bodyEl.querySelector('#ld-bloat-btn')?.addEventListener('click', findDomBloat);
       bodyEl.querySelector('#ld-scan-btn')?.addEventListener('click', runThemeDomScan);
     } else if (state.tab === 'tasks') {
       if (!longTaskSupported) {
@@ -511,7 +623,7 @@ export function setup(ctx) {
                     <span class="${cls}" style="font-weight:700;">${t.ms} ms freeze</span>
                     <span class="ld-muted">${t.time}</span>
                   </div>
-                  <div class="ld-muted" style="word-break:break-all;">src: ${t.source}</div>
+                  <div class="ld-muted" style="word-break:break-all;">src: ${escapeHtml(t.source)}</div>
                 </div>
               `;
             })
@@ -535,7 +647,7 @@ export function setup(ctx) {
       });
     } else if (state.tab === 'storage') {
       const ls = getLocalStorageBreakdown();
-      const quotaEst = 5 * 1024 * 1024; // ~5MB typical localStorage cap
+      const quotaEst = 5 * 1024 * 1024;
       const pct = Math.min(100, (ls.totalBytes / quotaEst) * 100).toFixed(1);
 
       const rows = ls.items
@@ -545,7 +657,7 @@ export function setup(ctx) {
           return `
             <div class="ld-row">
               <div class="ld-row-top">
-                <span class="ld-key" title="${item.key}">${item.key}</span>
+                <span class="ld-key" title="${escapeHtml(item.key)}">${escapeHtml(item.key)}</span>
                 <strong>${fmtBytes(item.bytes)}</strong>
               </div>
               <div class="ld-bar-bg"><div class="ld-bar-fill" style="width:${share.toFixed(1)}%"></div></div>
@@ -577,11 +689,18 @@ export function setup(ctx) {
       .map((i) => `  - ${i.key}: ${fmtBytes(i.bytes)}`)
       .join('\n');
 
+    const bloatLines = state.bloatReport
+      ? state.bloatReport.top5
+          .map((b) => `  - ${b.label}: ${b.count} nodes (${b.pct.toFixed(0)}%)${b.hidden ? ' [HIDDEN]' : ''}`)
+          .join('\n')
+      : '';
+
     const report = [
       `=== Lumiverse Lag Doctor Report ===`,
       `FPS: ${state.fps} (10s min: ${state.minFps}) | CSS Nuke: ${state.nukeActive ? 'ON' : 'OFF'}`,
       `DOM Nodes: ${state.domCount}`,
       `Long Tasks (>50ms): ${state.totalLongTasks} (Worst: ${state.worstTaskMs}ms)`,
+      bloatLines ? `Top 5 DOM Bloat:\n${bloatLines}` : `Top 5 DOM Bloat: not run`,
       state.lastScan
         ? `CSS Scan: ${state.lastScan.blurs} blurs, ${state.lastScan.shadows} shadows, ${state.lastScan.animations} animations, ${state.lastScan.base64Imgs} base64 imgs`
         : `CSS Scan: not run`,
